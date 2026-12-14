@@ -75,6 +75,7 @@
       <button class="btn-ghost" style="width:auto;" onclick="document.getElementById('restore-file-input').click()">♻️ استعادة نسخة</button>
       <input type="file" id="restore-file-input" accept="application/json,.json" style="display:none" onchange="handleRestoreFileSelected(event)">
     </div>
+    <button class="btn-ghost" style="width:auto;" onclick="openPwModal()">🔑 تغيير كلمة المرور</button>
     <button class="btn-ghost-danger" onclick="logout()">🚪 تسجيل خروج</button>
   </div>
   <div class="nav" id="nav-menu">
@@ -84,10 +85,36 @@
     <button class="nav-btn" onclick="switchTab('clients', this)">👥 بحث ومديونية العملاء</button>
     <button class="nav-btn" onclick="switchTab('today', this)">📅 ما تم والتحليلات</button>
     <button class="nav-btn" onclick="switchTab('analytics', this)">📊 تحليلات الشهر والسنة</button>
+    <button class="nav-btn" id="nav-accounts" style="display:none" onclick="switchTab('accounts', this); loadAccounts()">👥 إدارة الحسابات</button>
     <button class="nav-btn" onclick="switchTab('collections', this)">💰 التحصيلات</button>
   </div>
 
-  <div id="tab-sales" class="panel active">
+  <div id="pw-modal" class="modal"><div class="card" style="max-width:380px;width:92%;">
+  <h3 style="color:var(--accent)">🔑 تغيير كلمة المرور</h3>
+  <label>كلمة المرور الحالية</label><input type="password" id="pw-old" autocomplete="current-password">
+  <label>كلمة المرور الجديدة (6 أحرف على الأقل)</label><input type="password" id="pw-new" autocomplete="new-password">
+  <label>تأكيد كلمة المرور الجديدة</label><input type="password" id="pw-new2" autocomplete="new-password">
+  <div style="display:flex;gap:8px;margin-top:12px;"><button id="pw-save" onclick="changeMyPassword()">حفظ</button><button class="btn-ghost" onclick="closePwModal()">إلغاء</button></div>
+</div></div>
+
+<div id="tab-accounts" class="panel">
+  <div class="card">
+    <h3 style="color:var(--accent)">➕ إضافة حساب جديد</h3>
+    <div class="grid" style="margin-top:15px;">
+      <div><label>البريد الإلكتروني *</label><input type="email" id="acc-email" autocomplete="off"></div>
+      <div><label>الاسم</label><input type="text" id="acc-name"></div>
+      <div><label>كلمة المرور * (6 أحرف على الأقل)</label><input type="text" id="acc-pass" autocomplete="off"></div>
+      <div><label>نوع الحساب</label><select id="acc-role"><option value="agent">مندوب</option><option value="admin">مدير</option></select></div>
+    </div>
+    <button id="acc-add" style="margin-top:12px;" onclick="addAccount()">إنشاء الحساب</button>
+  </div>
+  <div class="card">
+    <h3 style="color:var(--accent)">👥 الحسابات</h3>
+    <div style="overflow-x:auto;"><table><thead><tr><th>البريد</th><th>الاسم</th><th>النوع</th><th>الحالة</th><th>آخر دخول</th><th>إجراءات</th></tr></thead><tbody id="acc-list"></tbody></table></div>
+  </div>
+</div>
+
+<div id="tab-sales" class="panel active">
     <div class="card">
       <h3 style="color:var(--accent)">تسجيل فاتورة بيع جديدة</h3>
       <div class="grid" style="margin-top:15px; margin-bottom:15px;">
@@ -701,11 +728,69 @@ async function establishSession(session) {
   } else {
     document.getElementById('nav-menu').style.display = 'flex';
     document.getElementById('admin-sales-search').style.display = 'block';
+    document.getElementById('nav-accounts').style.display = '';
     document.getElementById('backup-restore-controls').style.display = 'flex';
   }
   refreshUI();
   hideL();
 }
+
+
+function openPwModal(){['pw-old','pw-new','pw-new2'].forEach(i=>document.getElementById(i).value='');document.getElementById('pw-modal').classList.add('open');}
+function closePwModal(){document.getElementById('pw-modal').classList.remove('open');}
+async function changeMyPassword(){
+  const o=document.getElementById('pw-old').value,n=document.getElementById('pw-new').value,n2=document.getElementById('pw-new2').value;
+  if(!o) return toast('أدخل كلمة المرور الحالية',true);
+  if(n.length<6) return toast('كلمة المرور الجديدة 6 أحرف على الأقل',true);
+  if(n!==n2) return toast('تأكيد كلمة المرور غير مطابق',true);
+  if(n===o) return toast('الكلمة الجديدة مطابقة للحالية',true);
+  const b=document.getElementById('pw-save');b.disabled=true;
+  try{
+    const {error:e1}=await sb.auth.signInWithPassword({email:CURRENT_USER.email,password:o});
+    if(e1) throw new Error('كلمة المرور الحالية غير صحيحة');
+    const {error:e2}=await sb.auth.updateUser({password:n});
+    if(e2) throw e2;
+    closePwModal();toast('تم تغيير كلمة المرور بنجاح');
+  }catch(e){toast(e.message||'تعذر تغيير كلمة المرور',true);}finally{b.disabled=false;}
+}
+async function accRpc(fn,args){const {data,error}=await sb.rpc(fn,args||{});if(error)throw error;return data;}
+async function loadAccounts(){
+  if(CURRENT_ROLE!=='admin') return;
+  try{
+    const rows=await accRpc('admin_list_users');
+    document.getElementById('acc-list').innerHTML=rows.map(u=>{
+      const me=u.id===CURRENT_USER.id,d=escAttr(u.id);
+      return `<tr data-id="${d}"><td>${esc(u.email)}${me?' (أنت)':''}</td>
+      <td><input class="acc-n" value="${escAttr(u.full_name||'')}" style="min-width:110px"></td>
+      <td><select class="acc-r" ${me?'disabled':''}><option value="agent" ${u.role==='agent'?'selected':''}>مندوب</option><option value="admin" ${u.role==='admin'?'selected':''}>مدير</option></select></td>
+      <td>${u.disabled?'⛔ موقوف':'✅ نشط'}</td>
+      <td>${u.last_sign_in_at?esc(new Date(u.last_sign_in_at).toLocaleString('ar-EG')):'—'}</td>
+      <td style="white-space:nowrap"><button class="btn-ghost" data-act="save" style="width:auto">حفظ</button>
+      <input class="acc-p" placeholder="كلمة مرور جديدة" style="width:130px"><button class="btn-ghost" data-act="pw" style="width:auto">تعيين</button>
+      ${me?'':`<button class="btn-ghost" data-act="tog" data-dis="${u.disabled?0:1}" style="width:auto">${u.disabled?'تفعيل':'إيقاف'}</button><button class="btn-danger" data-act="del" style="width:auto">حذف</button>`}</td></tr>`;
+    }).join('');
+  }catch(e){toast(e.message||'تعذر تحميل الحسابات',true);}
+}
+async function addAccount(){
+  const g=i=>document.getElementById(i).value.trim();
+  const b=document.getElementById('acc-add');b.disabled=true;
+  try{
+    await accRpc('admin_create_user',{p_email:g('acc-email'),p_password:document.getElementById('acc-pass').value,p_name:g('acc-name'),p_role:g('acc-role')});
+    ['acc-email','acc-name','acc-pass'].forEach(i=>document.getElementById(i).value='');
+    toast('تم إنشاء الحساب');await loadAccounts();
+  }catch(e){toast(e.message||'تعذر إنشاء الحساب',true);}finally{b.disabled=false;}
+}
+document.addEventListener('click',async ev=>{
+  const btn=ev.target.closest('#acc-list button[data-act]');if(!btn)return;
+  const tr=btn.closest('tr'),id=tr.dataset.id,act=btn.dataset.act;btn.disabled=true;
+  try{
+    if(act==='save'){await accRpc('admin_update_user',{p_id:id,p_name:tr.querySelector('.acc-n').value,p_role:tr.querySelector('.acc-r').value});toast('تم الحفظ');}
+    else if(act==='pw'){const p=tr.querySelector('.acc-p').value;await accRpc('admin_set_password',{p_id:id,p_password:p});tr.querySelector('.acc-p').value='';toast('تم تعيين كلمة المرور الجديدة');}
+    else if(act==='tog'){await accRpc('admin_set_disabled',{p_id:id,p_disabled:btn.dataset.dis==='1'});toast('تم التحديث');}
+    else if(act==='del'){if(!await confirmModal('حذف هذا الحساب نهائيًا؟ (الأفضل إيقافه إن كانت له عمليات سابقة)'))return;await accRpc('admin_delete_user',{p_id:id});toast('تم الحذف');}
+    await loadAccounts();
+  }catch(e){toast(e.message||'تعذر تنفيذ العملية',true);}finally{btn.disabled=false;}
+});
 
 async function logout() {
   const ok = await confirmModal("هل تريد بالفعل تسجيل الخروج من النظام؟");
